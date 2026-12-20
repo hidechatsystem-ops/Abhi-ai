@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "OwnerProfile": {
+      "title": "OwnerProfile",
+      "description": "Verified public creator profile for ABHI AI. Readable by authenticated users for AI grounding; writable only by the verified owner.",
+      "type": "object",
+      "properties": {
+        "ownerName": { "type": "string", "description": "Verified full name of the founder and creator." },
+        "appName": { "type": "string", "description": "Application name (ABHI AI)." },
+        "ownerRole": { "type": "string", "description": "Role of the owner." },
+        "creatorHandle": { "type": "string", "description": "Public content creator handle." },
+        "country": { "type": "string", "description": "Country of origin." },
+        "state": { "type": "string", "description": "State of origin." },
+        "projects": { "type": "array", "description": "Verified list of public owner projects (max 20 items)." },
+        "interests": { "type": "array", "description": "Verified list of owner interests (max 20 items)." },
+        "updatedByUid": { "type": "string", "description": "Firebase Auth UID of the verified owner." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "ownerName", "appName", "ownerRole", "creatorHandle",
+        "country", "state", "projects", "interests",
+        "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "ConversationThread": {
+      "title": "ConversationThread",
+      "description": "User-owned conversation thread supporting search, rename, pin/organize, and resumption.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Conversation title (1..100 chars)." },
+        "pinned": { "type": "boolean", "description": "Whether the conversation is pinned." },
+        "mode": { "type": "string", "enum": ["GENERAL", "TEACHER", "CODER", "CREATOR", "TRANSLATOR"], "description": "Assistant mode used." },
+        "lastPreview": { "type": "string", "description": "Short preview of the latest response." },
+        "messages": { "type": "array", "description": "Bounded list (max 40) of conversation turn maps." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "title", "pinned", "mode", "lastPreview", "messages", "createdAt", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "User-approved AI memory item stored privately for personalization.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "content": { "type": "string", "description": "Memory text (2..300 chars)." },
+        "category": { "type": "string", "enum": ["PREFERENCE", "FACT", "GOAL", "STUDY"], "description": "Memory category." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "content", "category", "createdAt", "updatedAt"]
+    },
+    "AssistantTaskItem": {
+      "title": "AssistantTaskItem",
+      "description": "User personal assistant item (Task, Note, or Reminder/Schedule).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "kind": { "type": "string", "enum": ["TASK", "NOTE", "REMINDER"], "description": "Item type." },
+        "title": { "type": "string", "description": "Item title (1..140 chars)." },
+        "details": { "type": "string", "description": "Optional notes/details (0..600 chars)." },
+        "dueLabel": { "type": "string", "description": "Optional human-readable schedule/due date-time (0..80 chars)." },
+        "completed": { "type": "boolean", "description": "Completion flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "kind", "title", "details", "dueLabel", "completed", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/OwnerProfile" },
+      "description": "Verified public owner profile at /app_config/owner_profile."
+    },
+    "/users/{userId}/conversations/{threadId}": {
+      "schema": { "$ref": "#/entities/ConversationThread" },
+      "description": "Private user conversation history threads."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User-approved AI memories."
+    },
+    "/users/{userId}/assistant_items/{itemId}": {
+      "schema": { "$ref": "#/entities/AssistantTaskItem" },
+      "description": "Personal assistant tasks, notes, and reminders."
+    }
+  }
+}

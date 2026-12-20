@@ -1,0 +1,6 @@
+{
+  "name": "ABHI AI",
+  "description": "Your Personal Intelligent Voice Assistant with Hindi, English, and Hinglish voice conversations, CameraX face greeting, and visual AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

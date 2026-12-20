@@ -1,0 +1,231 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny global catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email == 'cmind8256@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTagList(listVal, maxItems) {
+      return listVal is list &&
+        listVal.size() >= 1 &&
+        listVal.size() <= maxItems &&
+        listVal[0] is string &&
+        listVal[0].size() >= 1 &&
+        listVal[0].size() <= 80;
+    }
+
+    function isValidOwnerProfile(data) {
+      return isValidString(data.ownerName, 2, 80) &&
+        isValidString(data.appName, 2, 40) &&
+        isValidString(data.ownerRole, 2, 80) &&
+        isValidString(data.creatorHandle, 2, 60) &&
+        isValidString(data.country, 2, 60) &&
+        isValidString(data.state, 2, 60) &&
+        isValidTagList(data.projects, 20) &&
+        isValidTagList(data.interests, 20) &&
+        isValidString(data.updatedByUid, 1, 128);
+    }
+
+    function isValidConversationThread(data, userId) {
+      return isValidString(data.userId, 1, 128) &&
+        data.userId == userId &&
+        isValidString(data.title, 1, 100) &&
+        data.pinned is bool &&
+        data.mode in ['GENERAL', 'TEACHER', 'CODER', 'CREATOR', 'TRANSLATOR'] &&
+        data.lastPreview is string && data.lastPreview.size() <= 300 &&
+        data.messages is list &&
+        data.messages.size() <= 40 &&
+        (data.messages.size() == 0 || data.messages[0] is map);
+    }
+
+    function isValidMemoryItem(data, userId) {
+      return isValidString(data.userId, 1, 128) &&
+        data.userId == userId &&
+        isValidString(data.content, 2, 300) &&
+        data.category in ['PREFERENCE', 'FACT', 'GOAL', 'STUDY'];
+    }
+
+    function isValidAssistantItem(data, userId) {
+      return isValidString(data.userId, 1, 128) &&
+        data.userId == userId &&
+        data.kind in ['TASK', 'NOTE', 'REMINDER'] &&
+        isValidString(data.title, 1, 140) &&
+        data.details is string && data.details.size() <= 600 &&
+        data.dueLabel is string && data.dueLabel.size() <= 80 &&
+        data.completed is bool;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId) && configId == 'owner_profile';
+      allow list: if false;
+
+      allow create: if isVerifiedOwner() &&
+        isValidId(configId) &&
+        configId == 'owner_profile' &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll([
+          'ownerName', 'appName', 'ownerRole', 'creatorHandle',
+          'country', 'state', 'projects', 'interests',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerName', 'appName', 'ownerRole', 'creatorHandle',
+          'country', 'state', 'projects', 'interests',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().createdAt is timestamp &&
+        incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidOwnerProfile(incoming());
+
+      allow update: if isVerifiedOwner() &&
+        isValidId(configId) &&
+        configId == 'owner_profile' &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        incoming().updatedAt <= request.time &&
+        isValidOwnerProfile(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'appName', 'ownerRole', 'creatorHandle',
+          'country', 'state', 'projects', 'interests',
+          'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      match /conversations/{threadId} {
+        allow get: if isOwner(userId) && isValidId(threadId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(threadId) &&
+          incoming().keys().hasAll([
+            'userId', 'title', 'pinned', 'mode', 'lastPreview', 'messages', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'pinned', 'mode', 'lastPreview', 'messages', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidConversationThread(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(threadId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidConversationThread(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'pinned', 'mode', 'lastPreview', 'messages', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(threadId);
+      }
+
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(memoryId) &&
+          incoming().keys().hasAll(['userId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidMemoryItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(memoryId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidMemoryItem(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'content', 'category', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      match /assistant_items/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(itemId) &&
+          incoming().keys().hasAll([
+            'userId', 'kind', 'title', 'details', 'dueLabel', 'completed', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'kind', 'title', 'details', 'dueLabel', 'completed', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().createdAt is timestamp &&
+          incoming().createdAt <= request.time &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidAssistantItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(itemId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          incoming().updatedAt <= request.time &&
+          isValidAssistantItem(incoming(), userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'kind', 'title', 'details', 'dueLabel', 'completed', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+    }
+  }
+}
