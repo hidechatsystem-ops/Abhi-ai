@@ -19,6 +19,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.configureAppCheck
 import com.example.data.OwnerProfileRepository
+import com.example.data.PuterBridge
 import com.example.data.UserWorkspaceRepository
 import com.example.ui.AbhiAiScreen
 import com.example.ui.AbhiAiViewModel
@@ -33,6 +34,11 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    override fun onDestroy() {
+        PuterBridge.detach(this)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -63,6 +69,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        PuterBridge.attach(this)
     }
 }
 

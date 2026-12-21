@@ -61,8 +61,13 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 data class AiStreamResult(
     val text: String,
     val groundingSources: List<GroundingSource> = emptyList(),
-    val searchEntryPointHtml: String? = null
+    val searchEntryPointHtml: String? = null,
+    val provider: String = ""
 )
+
+/** Thrown when every AI provider failed; lists each provider's error. */
+class AllProvidersFailedException(val failures: List<Pair<String, Throwable>>) :
+    Exception(failures.joinToString(" | ") { "${it.first}: ${it.second.message}" })
 
 private fun buildSystemInstruction(
     owner: OwnerProfile,
@@ -309,7 +314,11 @@ class AbhiAiRepository {
     private val grokClient by lazy { GrokClient() }
     private val grokHistory = mutableListOf<GrokClient.Turn>()
 
-    /** Uses Grok when GROK_API_KEY is set (PDF/video attachments still go to Gemini). */
+    /**
+     * Tries providers in order and moves to the next one if a provider fails before answering:
+     * Grok (if GROK_API_KEY is set) -> Puter free backup (text only) -> Gemini.
+     * PDF/video attachments go straight to Gemini.
+     */
     fun streamReply(
         userPrompt: String,
         attachedImage: Bitmap? = null,
@@ -319,12 +328,69 @@ class AbhiAiRepository {
         mode: AssistantMode = AssistantMode.GENERAL,
         responseStyle: ResponseStyle = ResponseStyle.BALANCED,
         approvedMemories: List<MemoryItem> = emptyList()
-    ): Flow<AiStreamResult> =
+    ): Flow<AiStreamResult> = flow {
+        val attempts = mutableListOf<Pair<String, () -> Flow<AiStreamResult>>>()
         if (GrokClient.isConfigured && attachedInlineMedia == null) {
-            grokStreamReply(userPrompt, attachedImage, languageHint, ownerProfile, mode, responseStyle, approvedMemories)
-        } else {
-            geminiStreamReply(userPrompt, attachedImage, attachedInlineMedia, languageHint, ownerProfile, mode, responseStyle, approvedMemories)
+            attempts += "Grok" to { grokStreamReply(userPrompt, attachedImage, languageHint, ownerProfile, mode, responseStyle, approvedMemories) }
         }
+        if (PuterBridge.isAttached && attachedInlineMedia == null && attachedImage == null) {
+            attempts += "Puter" to { puterStreamReply(userPrompt, languageHint, ownerProfile, mode, responseStyle, approvedMemories) }
+        }
+        attempts += "Gemini" to { geminiStreamReply(userPrompt, attachedImage, attachedInlineMedia, languageHint, ownerProfile, mode, responseStyle, approvedMemories) }
+
+        val failures = mutableListOf<Pair<String, Throwable>>()
+        for ((name, start) in attempts) {
+            var emitted = false
+            try {
+                start().collect { result ->
+                    emitted = true
+                    emit(if (result.provider.isEmpty()) result.copy(provider = name.lowercase()) else result)
+                }
+                return@flow
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (emitted) throw e
+                Log.w(TAG, "$name timed out; trying next provider", e)
+                failures += name to e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (emitted) throw e
+                Log.w(TAG, "$name failed; trying next provider", e)
+                failures += name to e
+            }
+        }
+        throw if (failures.size == 1) failures.first().second else AllProvidersFailedException(failures)
+    }
+
+    private fun puterStreamReply(
+        userPrompt: String,
+        languageHint: String,
+        ownerProfile: OwnerProfile,
+        mode: AssistantMode,
+        responseStyle: ResponseStyle,
+        approvedMemories: List<MemoryItem>
+    ): Flow<AiStreamResult> = flow {
+        val (enrichedPrompt, holidayFetch) = buildEnrichedPrompt(userPrompt, false, languageHint, approvedMemories)
+        val holidaySource = holidayFetch?.let {
+            GroundingSource(title = "Official Holidays (${it.countryName} ${it.year})", url = it.sourceUrl)
+        }
+        var finalText = ""
+        PuterBridge.streamChat(
+            systemInstruction = buildSystemInstruction(ownerProfile, mode, responseStyle),
+            history = grokHistory.toList(),
+            userText = enrichedPrompt
+        ).collect { text ->
+            finalText = text
+            emit(AiStreamResult(text = text, groundingSources = listOfNotNull(holidaySource), provider = "puter"))
+        }
+        val finalReply = finalText.trim()
+        if (finalReply.isNotEmpty()) {
+            grokHistory.add(GrokClient.Turn("user", userPrompt))
+            grokHistory.add(GrokClient.Turn("model", stripPhotoMarker(finalReply).first))
+            while (grokHistory.size > 20) grokHistory.removeAt(0)
+        }
+    }.flowOn(Dispatchers.IO)
 
     private fun grokStreamReply(
         userPrompt: String,
@@ -564,6 +630,14 @@ class AbhiAiRepository {
         val msg = error.message.orEmpty()
         val lower = msg.lowercase()
         return when {
+            error is AllProvidersFailedException ->
+                "Koi bhi AI jawab nahi de paya. " + error.failures.joinToString(" ") { (name, e) ->
+                    "$name: " + formatErrorMessage(e)
+                }
+            error is GrokApiException && "credit" in error.detail.lowercase() ->
+                "Grok credits khatam ho gaye ya spending limit poori ho gayi. console.x.ai → Billing me credits add karo."
+            error is PuterException ->
+                "Puter backup: ${error.message}"
             error is GrokApiException && (error.statusCode == 401 || error.statusCode == 403) ->
                 "Grok API key is invalid or has no access. Please check GROK_API_KEY and rebuild the app."
             error is GrokApiException && error.statusCode == 429 ->

@@ -25,7 +25,7 @@ class GrokApiException(val statusCode: Int, val detail: String) :
 class GrokClient {
 
     companion object {
-        private const val BASE_URL = "https://api.grok.com/v1"
+        private const val BASE_URL = "https://api.x.ai/v1"
         const val CHAT_MODEL = "grok-4.7"
         const val IMAGE_MODEL = "grok-imagine-image"
         private val JSON = "application/json".toMediaType()

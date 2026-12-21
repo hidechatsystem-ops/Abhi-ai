@@ -373,7 +373,7 @@ class AbhiAiViewModel(
     fun loadConversationThread(thread: ConversationThread) {
         activeInferenceJob?.cancel()
         continuousRestartJob?.cancel()
-        voiceEngine.stopSpeaking()
+        stopAllSpeech()
         voiceEngine.stopListening()
 
         val savedTurns = thread.messages
@@ -636,7 +636,7 @@ class AbhiAiViewModel(
         refreshNetworkStatus()
         continuousRestartJob?.cancel()
         activeInferenceJob?.cancel()
-        voiceEngine.stopSpeaking()
+        stopAllSpeech()
 
         if (!networkMonitor.isConnected()) {
             _uiState.update {
@@ -682,7 +682,7 @@ class AbhiAiViewModel(
 
     fun stopSpeaking() {
         continuousRestartJob?.cancel()
-        voiceEngine.stopSpeaking()
+        stopAllSpeech()
         _uiState.update {
             it.copy(
                 assistantState = if (it.assistantState == AssistantState.SPEAKING) {
@@ -709,7 +709,7 @@ class AbhiAiViewModel(
                 }
             }
             AssistantState.SPEAKING -> {
-                voiceEngine.stopSpeaking()
+                stopAllSpeech()
                 startListening()
             }
         }
@@ -858,7 +858,7 @@ class AbhiAiViewModel(
 
         activeInferenceJob?.cancel()
         continuousRestartJob?.cancel()
-        voiceEngine.stopSpeaking()
+        stopAllSpeech()
 
         _uiState.update {
             it.copy(
@@ -953,11 +953,30 @@ class AbhiAiViewModel(
 
                 val currentSettings = _uiState.value.settings
                 if (currentSettings.autoSpeakReplies) {
-                    voiceEngine.speak(
-                        text = cleanReply,
-                        languageCode = replyLang,
-                        speechRate = currentSettings.speechRate
-                    )
+                    if (finalStreamResult.provider == "puter") {
+                        // Puter answer: speak with Puter's ElevenLabs voice, fall back to phone voice.
+                        com.example.data.PuterBridge.speak(
+                            text = cleanReply,
+                            onStart = {},
+                            onDone = { viewModelScope.launch { handleSpeakingFinished() } },
+                            onError = { reason ->
+                                Log.w(TAG, "Puter voice failed: $reason")
+                                viewModelScope.launch {
+                                    voiceEngine.speak(
+                                        text = cleanReply,
+                                        languageCode = replyLang,
+                                        speechRate = currentSettings.speechRate
+                                    )
+                                }
+                            }
+                        )
+                    } else {
+                        voiceEngine.speak(
+                            text = cleanReply,
+                            languageCode = replyLang,
+                            speechRate = currentSettings.speechRate
+                        )
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI inference timed out", e)
@@ -983,6 +1002,11 @@ class AbhiAiViewModel(
                 }
             }
         }
+    }
+
+    private fun stopAllSpeech() {
+        voiceEngine.stopSpeaking()
+        com.example.data.PuterBridge.stopSpeaking()
     }
 
     private fun handleSpeakingFinished() {
@@ -1148,7 +1172,7 @@ class AbhiAiViewModel(
     fun clearSession() {
         activeInferenceJob?.cancel()
         continuousRestartJob?.cancel()
-        voiceEngine.stopSpeaking()
+        stopAllSpeech()
         voiceEngine.stopListening()
         aiRepository.clearSessionHistory()
         _uiState.update {
@@ -1189,7 +1213,7 @@ class AbhiAiViewModel(
 
     fun updateAutoSpeak(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setAutoSpeak(enabled) }
-        if (!enabled) voiceEngine.stopSpeaking()
+        if (!enabled) stopAllSpeech()
     }
 
     fun updateDarkTheme(enabled: Boolean) {

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body>
+<script src="https://js.puter.com/v2/"></script>
+<script>
+  function errMsg(e) {
+    if (!e) return "Unknown Puter error";
+    if (typeof e === "string") return e;
+    if (e.error && e.error.message) return e.error.message;
+    if (e.message) return e.message;
+    try { return JSON.stringify(e); } catch (_) { return String(e); }
+  }
+  async function ensureSignedIn() {
+    if (!puter.auth.isSignedIn()) {
+      AndroidBridge.onNeedSignIn();
+      await puter.auth.signIn();
+    }
+  }
+  window.abhiChat = async function (id, payloadJson) {
+    try {
+      const p = JSON.parse(payloadJson);
+      await ensureSignedIn();
+      const opts = { stream: true };
+      if (p.model) opts.model = p.model;
+      const resp = await puter.ai.chat(p.messages, opts);
+      let full = "";
+      for await (const part of resp) {
+        const t = part && part.text;
+        if (t) { full += t; AndroidBridge.onChunk(id, t); }
+      }
+      AndroidBridge.onDone(id, full);
+    } catch (e) {
+      AndroidBridge.onError(id, errMsg(e));
+    }
+  };
+  window.__abhiAudio = null;
+  window.abhiSpeak = async function (id, text) {
+    try {
+      await ensureSignedIn();
+      if (window.__abhiAudio) { window.__abhiAudio.pause(); }
+      const audio = await puter.ai.txt2speech(text, {
+        provider: "elevenlabs",
+        model: "eleven_multilingual_v2"
+      });
+      window.__abhiAudio = audio;
+      audio.onended = function () { AndroidBridge.onSpeechDone(id); };
+      audio.onerror = function () { AndroidBridge.onSpeechError(id, "Audio playback failed"); };
+      await audio.play();
+      AndroidBridge.onSpeechStart(id);
+    } catch (e) {
+      AndroidBridge.onSpeechError(id, errMsg(e));
+    }
+  };
+  window.abhiStopSpeak = function () {
+    if (window.__abhiAudio) { window.__abhiAudio.pause(); window.__abhiAudio = null; }
+  };
+  (function waitForPuter() {
+    if (window.puter && puter.ai && puter.auth) { AndroidBridge.onReady(); }
+    else { setTimeout(waitForPuter, 200); }
+  })();
+</script>
+</body>
+</html>
