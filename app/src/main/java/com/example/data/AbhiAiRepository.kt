@@ -25,6 +25,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -102,7 +103,7 @@ Answer questions accurately about India, Bihar & Mithilanchal (districts, villag
 - WORLD FESTIVALS & HOLIDAYS: Identify country, state/region, and year; distinguish official public holidays from religious observances; explain cultural significance; mark lunar/panchang dates as tentative when applicable; never invent dates.
 
 2. LIVE INTERNET SEARCH & ACCURACY:
-- Grounding with Google Search is enabled for current events, weather, news, sports, prices, festivals, government updates, and new tech.
+- Live web search is enabled for current events, weather, news, sports, prices, festivals, government updates, and new tech.
 - Compare sources carefully, synthesize concisely, mention last-updated timing if available, and cite reliable/official sources.
 - Never fabricate facts, statistics, or URLs.
 
@@ -207,10 +208,15 @@ class AbhiAiRepository {
 
     fun clearSessionHistory() {
         sessionHistory.clear()
+        grokHistory.clear()
     }
 
     fun replaceSessionHistory(turns: List<SavedTurn>) {
         sessionHistory.clear()
+        grokHistory.clear()
+        turns.takeLast(20).filter { it.text.isNotBlank() }.forEach { turn ->
+            grokHistory.add(GrokClient.Turn(if (turn.role == "model") "model" else "user", turn.text))
+        }
         turns.takeLast(20).forEach { turn ->
             val role = if (turn.role == "model") "model" else "user"
             if (turn.text.isNotBlank()) {
@@ -251,21 +257,14 @@ class AbhiAiRepository {
         }
     }
 
-    fun streamReply(
+    private suspend fun buildEnrichedPrompt(
         userPrompt: String,
-        attachedImage: Bitmap? = null,
-        attachedInlineMedia: AttachedInlineMedia? = null,
-        languageHint: String = "auto",
-        ownerProfile: OwnerProfile = DEFAULT_VERIFIED_OWNER_PROFILE,
-        mode: AssistantMode = AssistantMode.GENERAL,
-        responseStyle: ResponseStyle = ResponseStyle.BALANCED,
-        approvedMemories: List<MemoryItem> = emptyList()
-    ): Flow<AiStreamResult> = flow {
-        val (primaryModel, fallbackModel) = getModels(ownerProfile, mode, responseStyle)
-        val preparedBitmap = attachedImage?.let { downscaleBitmap(it) }
-
+        hasMedia: Boolean,
+        languageHint: String,
+        approvedMemories: List<MemoryItem>
+    ): Pair<String, CountryHolidayFetchResult?> {
         val liveTimeBlock = ABHIDateTime.buildLiveTimeContextForPrompt(userPrompt)
-        val holidayFetch = if (attachedImage == null && attachedInlineMedia == null) {
+        val holidayFetch = if (!hasMedia) {
             holidayDataService.fetchOfficialHolidaysIfRelevant(userPrompt, currentYearIndia())
         } else {
             null
@@ -304,6 +303,77 @@ class AbhiAiRepository {
             }
             appendLine(languageInstruction)
         }.trim()
+        return enrichedPrompt to holidayFetch
+    }
+
+    private val grokClient by lazy { GrokClient() }
+    private val grokHistory = mutableListOf<GrokClient.Turn>()
+
+    /** Uses Grok when GROK_API_KEY is set (PDF/video attachments still go to Gemini). */
+    fun streamReply(
+        userPrompt: String,
+        attachedImage: Bitmap? = null,
+        attachedInlineMedia: AttachedInlineMedia? = null,
+        languageHint: String = "auto",
+        ownerProfile: OwnerProfile = DEFAULT_VERIFIED_OWNER_PROFILE,
+        mode: AssistantMode = AssistantMode.GENERAL,
+        responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+        approvedMemories: List<MemoryItem> = emptyList()
+    ): Flow<AiStreamResult> =
+        if (GrokClient.isConfigured && attachedInlineMedia == null) {
+            grokStreamReply(userPrompt, attachedImage, languageHint, ownerProfile, mode, responseStyle, approvedMemories)
+        } else {
+            geminiStreamReply(userPrompt, attachedImage, attachedInlineMedia, languageHint, ownerProfile, mode, responseStyle, approvedMemories)
+        }
+
+    private fun grokStreamReply(
+        userPrompt: String,
+        attachedImage: Bitmap?,
+        languageHint: String,
+        ownerProfile: OwnerProfile,
+        mode: AssistantMode,
+        responseStyle: ResponseStyle,
+        approvedMemories: List<MemoryItem>
+    ): Flow<AiStreamResult> = flow {
+        val preparedBitmap = attachedImage?.let { downscaleBitmap(it) }
+        val (enrichedPrompt, holidayFetch) = buildEnrichedPrompt(
+            userPrompt, attachedImage != null, languageHint, approvedMemories
+        )
+        val holidaySource = holidayFetch?.let {
+            GroundingSource(title = "Official Holidays (${it.countryName} ${it.year})", url = it.sourceUrl)
+        }
+        val (finalText, _) = grokClient.streamChat(
+            systemInstruction = buildSystemInstruction(ownerProfile, mode, responseStyle),
+            history = grokHistory.toList(),
+            userText = enrichedPrompt,
+            image = preparedBitmap
+        ) { text, sources ->
+            emit(AiStreamResult(text = text, groundingSources = listOfNotNull(holidaySource) + sources))
+        }
+        val finalReply = finalText.trim()
+        if (finalReply.isNotEmpty()) {
+            grokHistory.add(GrokClient.Turn("user", userPrompt))
+            grokHistory.add(GrokClient.Turn("model", stripPhotoMarker(finalReply).first))
+            while (grokHistory.size > 20) grokHistory.removeAt(0)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun geminiStreamReply(
+        userPrompt: String,
+        attachedImage: Bitmap? = null,
+        attachedInlineMedia: AttachedInlineMedia? = null,
+        languageHint: String = "auto",
+        ownerProfile: OwnerProfile = DEFAULT_VERIFIED_OWNER_PROFILE,
+        mode: AssistantMode = AssistantMode.GENERAL,
+        responseStyle: ResponseStyle = ResponseStyle.BALANCED,
+        approvedMemories: List<MemoryItem> = emptyList()
+    ): Flow<AiStreamResult> = flow {
+        val (primaryModel, fallbackModel) = getModels(ownerProfile, mode, responseStyle)
+        val preparedBitmap = attachedImage?.let { downscaleBitmap(it) }
+
+        val (enrichedPrompt, holidayFetch) = buildEnrichedPrompt(
+            userPrompt, attachedImage != null || attachedInlineMedia != null, languageHint, approvedMemories
+        )
 
         val inputContent = content("user") {
             if (preparedBitmap != null) {
@@ -473,6 +543,13 @@ class AbhiAiRepository {
     }
 
     suspend fun generateAiImage(prompt: String): Bitmap {
+        if (GrokClient.isConfigured) {
+            val bytes = withTimeout(IMAGE_GEN_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) { grokClient.generateImage(prompt.trim()) }
+            }
+            return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IllegalStateException("Grok returned an image that could not be read.")
+        }
         val result = withTimeout(IMAGE_GEN_TIMEOUT_MS) {
             val response = imageGenModel.generateContent(prompt.trim())
             val imagePart = response.candidates.firstOrNull()
@@ -487,6 +564,12 @@ class AbhiAiRepository {
         val msg = error.message.orEmpty()
         val lower = msg.lowercase()
         return when {
+            error is GrokApiException && (error.statusCode == 401 || error.statusCode == 403) ->
+                "Grok API key is invalid or has no access. Please check GROK_API_KEY and rebuild the app."
+            error is GrokApiException && error.statusCode == 429 ->
+                "Grok rate limit or credit limit reached. Please wait a moment or add credits in the xAI console."
+            error is GrokApiException ->
+                "Grok error (${error.statusCode}): ${error.detail}"
             error is TimeoutCancellationException || error is RequestTimeoutException ->
                 "The AI response timed out. Please check your connection and try again."
             "app check" in lower || "403" in lower ->
