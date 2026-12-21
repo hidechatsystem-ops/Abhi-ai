@@ -35,7 +35,7 @@ jobs:
           GROK_API_KEY: ${{ secrets.GROK_API_KEY }}
         run: |
           if [ -n "$GROK_API_KEY" ]; then
-            printf 'GROK_API_KEY=%s\n' "$GROK_API_KEY" > .env
+            printf 'GROK_API_KEY="%s"\n' "$GROK_API_KEY" > .env
             echo "Grok API key added to .env"
           else
             echo "::warning::GROK_API_KEY secret not set - app will use Gemini"
